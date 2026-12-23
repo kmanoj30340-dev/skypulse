@@ -256,7 +256,7 @@ Only batch actions on the CURRENT screen. Stop batch after open_app or screen-ch
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) { lastErr = "G:${resp.code}"; continue }
+                    if (!resp.isSuccessful) { lastErr = "G:${resp.code}"; return@use }
                     val txt = JSONObject(resp.body?.string() ?: "")
                         .getJSONArray("candidates").getJSONObject(0)
                         .getJSONObject("content").getJSONArray("parts")
@@ -304,7 +304,7 @@ Only batch actions on the CURRENT screen. Stop batch after open_app or screen-ch
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) { lastErr = "$tag:${resp.code}"; continue }
+                    if (!resp.isSuccessful) { lastErr = "$tag:${resp.code}"; return@use }
                     val txt = JSONObject(resp.body?.string() ?: "")
                         .getJSONArray("choices").getJSONObject(0)
                         .getJSONObject("message").getString("content")
