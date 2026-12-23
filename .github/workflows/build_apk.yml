@@ -27,17 +27,17 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Prepare APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk SkyPulse-v2.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk SkyPulse-v2.1.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: SkyPulse-APK
-          path: SkyPulse-v2.apk
+          path: SkyPulse-v2.1.apk
 
       - name: Publish Direct Download Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0-latest
-          name: SkyPulse v2.0 Full Skydive APK
-          files: SkyPulse-v2.apk
+          tag_name: v2.1-latest
+          name: SkyPulse v2.1 Triple-Engine APK
+          files: SkyPulse-v2.1.apk
