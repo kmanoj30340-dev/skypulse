@@ -27,20 +27,27 @@ import androidx.core.app.NotificationCompat
 class FloatingSkyService : Service() {
 
     private lateinit var wm: WindowManager
+    private lateinit var canvasOverlay: SkyCanvasOverlay
     private var pillView: LinearLayout? = null
     private lateinit var statusTv: TextView
     private lateinit var micBtn: TextView
+    private lateinit var langBtn: TextView
     private lateinit var brain: SkyBrain
 
     private var recognizer: SpeechRecognizer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isListening = false
+    private var speechLang = "hi-IN"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         startSilentForeground()
+
+        canvasOverlay = SkyCanvasOverlay(this)
+        canvasOverlay.attach()
+        SkyAccessibilityService.overlay = canvasOverlay
 
         brain = SkyBrain(this) { status ->
             mainHandler.post {
@@ -61,8 +68,8 @@ class FloatingSkyService : Service() {
             NotificationChannel(chId, "SkyPulse Live", NotificationManager.IMPORTANCE_LOW)
         )
         val notif = NotificationCompat.Builder(this, chId)
-            .setContentTitle("SkyPulse Active")
-            .setContentText("Floating Skydive bar running")
+            .setContentTitle("SkyPulse v2 Live")
+            .setContentText("Skydive Vision & Voice active")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
@@ -78,38 +85,50 @@ class FloatingSkyService : Service() {
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(28, 16, 24, 16)
+            setPadding(24, 14, 22, 14)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E610141E"))
+                setColor(Color.parseColor("#EB0B0F19"))
                 cornerRadius = 90f
                 setStroke(3, Color.parseColor("#00E5FF"))
             }
-            elevation = 16f
+            elevation = 18f
         }
 
         micBtn = TextView(this).apply {
             text = "●"
             textSize = 16f
             setTextColor(Color.parseColor("#00FF9D"))
-            setPadding(4, 0, 16, 0)
+            setPadding(4, 0, 14, 0)
             setOnClickListener {
                 if (isListening) stopListeningLoop() else startListeningLoop()
             }
         }
 
+        langBtn = TextView(this).apply {
+            text = "HI"
+            textSize = 11f
+            setTextColor(Color.parseColor("#00E5FF"))
+            setPadding(8, 4, 14, 4)
+            setOnClickListener {
+                speechLang = if (speechLang == "hi-IN") "en-IN" else "hi-IN"
+                text = if (speechLang == "hi-IN") "HI" else "EN"
+                if (isListening) scheduleNextListen(50)
+            }
+        }
+
         statusTv = TextView(this).apply {
-            text = "● Listening..."
+            text = "👁️ Ready"
             textSize = 13f
             setTextColor(Color.WHITE)
             maxLines = 1
-            setPadding(0, 0, 20, 0)
+            setPadding(0, 0, 18, 0)
         }
 
         val stopBtn = TextView(this).apply {
             text = "■"
             textSize = 14f
             setTextColor(Color.parseColor("#FF5252"))
-            setPadding(12, 0, 14, 0)
+            setPadding(10, 0, 12, 0)
             setOnClickListener { brain.cancelAll() }
         }
 
@@ -117,11 +136,12 @@ class FloatingSkyService : Service() {
             text = "✕"
             textSize = 14f
             setTextColor(Color.parseColor("#9AA4B2"))
-            setPadding(10, 0, 6, 0)
+            setPadding(10, 0, 4, 0)
             setOnClickListener { stopSelf() }
         }
 
         pill.addView(micBtn)
+        pill.addView(langBtn)
         pill.addView(statusTv)
         pill.addView(stopBtn)
         pill.addView(closeBtn)
@@ -137,7 +157,6 @@ class FloatingSkyService : Service() {
             y = 110
         }
 
-        // Smooth drag anywhere on screen
         pill.setOnTouchListener(object : View.OnTouchListener {
             var initX = 0; var initY = 0; var touchX = 0f; var touchY = 0f
             override fun onTouch(v: View, e: MotionEvent): Boolean {
@@ -164,7 +183,7 @@ class FloatingSkyService : Service() {
 
     private fun initSpeech() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            statusTv.text = "⚠️ No Speech Engine"
+            statusTv.text = "⚠️ No Speech"
             return
         }
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
@@ -179,21 +198,17 @@ class FloatingSkyService : Service() {
 
                 override fun onPartialResults(partial: Bundle?) {
                     val text = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (!text.isNullOrBlank()) {
-                        brain.onPartialSpeech(text)
-                    }
+                    if (!text.isNullOrBlank()) brain.onPartialSpeech(text)
                 }
 
                 override fun onResults(results: Bundle?) {
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (!text.isNullOrBlank()) {
-                        brain.executeCommand(text)
-                    }
-                    scheduleNextListen(220)
+                    if (!text.isNullOrBlank()) brain.executeCommand(text)
+                    scheduleNextListen(200)
                 }
 
                 override fun onError(error: Int) {
-                    scheduleNextListen(350)
+                    scheduleNextListen(320)
                 }
 
                 override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -204,7 +219,7 @@ class FloatingSkyService : Service() {
     private fun startListeningLoop() {
         isListening = true
         micBtn.setTextColor(Color.parseColor("#00FF9D"))
-        statusTv.text = "● Listening..."
+        statusTv.text = "👁️ Listening..."
         scheduleNextListen(50)
     }
 
@@ -224,13 +239,13 @@ class FloatingSkyService : Service() {
             try {
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLang)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
                 recognizer?.startListening(intent)
             } catch (_: Exception) {
-                scheduleNextListen(800)
+                scheduleNextListen(750)
             }
         }, delayMs)
     }
@@ -238,6 +253,8 @@ class FloatingSkyService : Service() {
     override fun onDestroy() {
         stopListeningLoop()
         brain.cancelAll()
+        SkyAccessibilityService.overlay = null
+        canvasOverlay.detach()
         try { recognizer?.destroy() } catch (_: Exception) {}
         pillView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         super.onDestroy()

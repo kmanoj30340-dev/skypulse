@@ -3,18 +3,27 @@ package com.sujay.skypulse
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
 
 class SkyAccessibilityService : AccessibilityService() {
 
     companion object {
         @Volatile
         var instance: SkyAccessibilityService? = null
+
+        @Volatile
+        var overlay: SkyCanvasOverlay? = null
     }
 
     override fun onServiceConnected() {
@@ -22,10 +31,7 @@ class SkyAccessibilityService : AccessibilityService() {
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Live tree is queried on-demand in ~20ms for zero background lag
-    }
-
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
     override fun onDestroy() {
@@ -38,14 +44,57 @@ class SkyAccessibilityService : AccessibilityService() {
         return Pair(dm.widthPixels, dm.heightPixels)
     }
 
+    // Silent Live Pixel Vision (Android 11+ / ColorOS 17 native — zero popup!)
+    suspend fun captureScreenBase64(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val deferred = CompletableDeferred<String?>()
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                            val sw = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                            screenshot.hardwareBuffer.close()
+                            if (sw == null) {
+                                deferred.complete(null)
+                                return
+                            }
+                            val targetW = 540
+                            val targetH = (sw.height * targetW / sw.width.coerceAtLeast(1)).coerceAtLeast(1)
+                            val scaled = Bitmap.createScaledBitmap(sw, targetW, targetH, true)
+                            sw.recycle()
+                            val baos = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 68, baos)
+                            scaled.recycle()
+                            deferred.complete(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+                        } catch (_: Exception) {
+                            deferred.complete(null)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        deferred.complete(null)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            deferred.complete(null)
+        }
+        return withTimeoutOrNull(1800) { deferred.await() }
+    }
+
     fun captureScreenMap(): String {
         val root = rootInActiveWindow ?: return "NO_SCREEN"
+        val (w, h) = getScreenMetrics()
         val pkg = root.packageName?.toString() ?: "unknown"
-        val sb = StringBuilder("APP: $pkg\n")
+        val sb = StringBuilder("APP: $pkg | SCREEN: ${w}x${h}\n")
         val items = mutableListOf<String>()
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || items.size >= 85) return
+            if (node == null || items.size >= 95) return
             val text = node.text?.toString()?.trim()?.replace("\n", " ") ?: ""
             val desc = node.contentDescription?.toString()?.trim()?.replace("\n", " ") ?: ""
             val resId = node.viewIdResourceName?.substringAfterLast("/") ?: ""
@@ -55,13 +104,14 @@ class SkyAccessibilityService : AccessibilityService() {
             if (text.isNotEmpty() || desc.isNotEmpty() || editable || (clickable && resId.isNotEmpty())) {
                 val r = Rect()
                 node.getBoundsInScreen(r)
-                if (r.width() > 5 && r.height() > 5 && r.top >= 0) {
+                if (r.width() > 5 && r.height() > 5 && r.top >= 0 && r.bottom <= h + 50) {
                     val cx = (r.left + r.right) / 2
                     val cy = (r.top + r.bottom) / 2
                     val tags = buildList {
                         if (editable) add("INPUT")
                         if (clickable) add("CLICK")
                         if (desc.contains("verified", true) || resId.contains("verified", true)) add("BLUE_TICK")
+                        if (desc.contains("send", true) || resId.contains("send", true)) add("SEND_BTN")
                     }.joinToString(",")
                     val label = listOf(text, desc).filter { it.isNotEmpty() }.distinct().joinToString(" | ").take(65)
                     val idPart = if (resId.isNotEmpty()) " #$resId" else ""
@@ -78,7 +128,8 @@ class SkyAccessibilityService : AccessibilityService() {
         return sb.toString()
     }
 
-    fun tap(x: Int, y: Int) {
+    fun tap(x: Int, y: Int, label: String = "") {
+        overlay?.showTapCursor(x, y, label)
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 35)
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
@@ -89,17 +140,17 @@ class SkyAccessibilityService : AccessibilityService() {
         val cx = w / 2f
         val (y1, y2) = when (direction.lowercase()) {
             "down" -> Pair(h * 0.25f, h * 0.78f)
-            else -> Pair(h * 0.78f, h * 0.22f) // "up" = scroll down / next reel
+            else -> Pair(h * 0.78f, h * 0.22f)
         }
         val path = Path().apply {
             moveTo(cx, y1)
             lineTo(cx, y2)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 170)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 160)
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    fun typeText(text: String, submit: Boolean = true): Boolean {
+    fun typeText(text: String, submit: Boolean = false): Boolean {
         val root = rootInActiveWindow ?: return false
         var target: AccessibilityNodeInfo? = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
 
@@ -117,6 +168,7 @@ class SkyAccessibilityService : AccessibilityService() {
         }
 
         if (target != null) {
+            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -128,6 +180,28 @@ class SkyAccessibilityService : AccessibilityService() {
             return true
         }
         return false
+    }
+
+    fun tapSendButton(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        fun findSend(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (n == null) return null
+            val desc = n.contentDescription?.toString()?.lowercase() ?: ""
+            val resId = n.viewIdResourceName?.lowercase() ?: ""
+            if (n.isVisibleToUser && (desc == "send" || desc.contains("send") || resId.endsWith("/send"))) {
+                return n
+            }
+            for (i in 0 until n.childCount) {
+                val f = findSend(n.getChild(i))
+                if (f != null) return f
+            }
+            return null
+        }
+        val btn = findSend(root) ?: return false
+        val r = Rect()
+        btn.getBoundsInScreen(r)
+        tap((r.left + r.right) / 2, (r.top + r.bottom) / 2, "Send")
+        return true
     }
 
     fun pressHome() = performGlobalAction(GLOBAL_ACTION_HOME)
