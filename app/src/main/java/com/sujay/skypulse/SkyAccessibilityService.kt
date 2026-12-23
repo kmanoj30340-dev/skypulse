@@ -62,12 +62,12 @@ class SkyAccessibilityService : AccessibilityService() {
                                 deferred.complete(null)
                                 return
                             }
-                            val targetW = 540
+                            val targetW = 360
                             val targetH = (sw.height * targetW / sw.width.coerceAtLeast(1)).coerceAtLeast(1)
                             val scaled = Bitmap.createScaledBitmap(sw, targetW, targetH, true)
                             sw.recycle()
                             val baos = ByteArrayOutputStream()
-                            scaled.compress(Bitmap.CompressFormat.JPEG, 68, baos)
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 55, baos)
                             scaled.recycle()
                             deferred.complete(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
                         } catch (_: Exception) {

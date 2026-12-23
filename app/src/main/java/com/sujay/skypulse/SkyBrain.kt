@@ -13,12 +13,13 @@ import java.util.concurrent.TimeUnit
 class SkyBrain(private val context: Context, private val onStatus: (String) -> Unit) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
+    @Volatile private var lastErr = "AI Error"
 
     @Volatile
     var armedApp: String? = null
@@ -71,62 +72,34 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
             return
         }
 
-        // 1. Instant Stop
         if (cancelWords.any { t == it || t.startsWith("$it ") }) {
-            cancelAll()
-            return
+            cancelAll(); return
         }
 
-        // 2. Instant 0ms Send Button Reflex ("message bhej do" / "bhej de")
         if (sendOnlyWords.any { t == it || t.endsWith(it) } && t.split(" ").size <= 4) {
             if (acc.tapSendButton()) {
-                onStatus("✓ Sent!")
-                return
+                onStatus("✓ Sent!"); return
             }
         }
 
-        // 3. Brain 1 — 0ms Local Reflexes
         val wordCount = t.split(Regex("\\s+")).size
         if (wordCount <= 3) {
-            if (listOf("home", "होम").any { t.contains(it) }) {
-                acc.pressHome(); onStatus("⚡ Home"); return
-            }
-            if (listOf("back", "peeche", "बैक", "पीछे").any { t.contains(it) }) {
-                acc.pressBack(); onStatus("⚡ Back"); return
-            }
-            if (listOf("scroll", "next", "neeche", "नीचे", "अगला").any { t.contains(it) } && !t.contains("upar") && !t.contains("ऊपर")) {
-                acc.swipe("up"); onStatus("⚡ Next"); return
-            }
-            if (listOf("upar", "previous", "ऊपर", "पिछला").any { t.contains(it) }) {
-                acc.swipe("down"); onStatus("⚡ Up"); return
-            }
+            if (listOf("home", "होम").any { t.contains(it) }) { acc.pressHome(); onStatus("⚡ Home"); return }
+            if (listOf("back", "peeche", "बैक", "पीछे").any { t.contains(it) }) { acc.pressBack(); onStatus("⚡ Back"); return }
+            if (listOf("scroll", "next", "neeche", "नीचे", "अगला").any { t.contains(it) } && !t.contains("upar") && !t.contains("ऊपर")) { acc.swipe("up"); onStatus("⚡ Next"); return }
+            if (listOf("upar", "previous", "ऊपर", "पिछला").any { t.contains(it) }) { acc.swipe("down"); onStatus("⚡ Up"); return }
+
             val app = detectApp(t)
             val wantsOpen = openWords.any { t.contains(it) }
-            if (app != null && !wantsOpen) {
-                armedApp = app
-                onStatus("⚡ Armed: $app")
-                return
-            }
-            if (app != null && wantsOpen) {
-                armedApp = null
-                acc.openApp(app)
-                onStatus("⚡ $app")
-                return
-            }
+            if (app != null && !wantsOpen) { armedApp = app; onStatus("⚡ Armed: $app"); return }
+            if (app != null && wantsOpen) { armedApp = null; acc.openApp(app); onStatus("⚡ $app"); return }
             if (wantsOpen && armedApp != null) {
-                val target = armedApp!!
-                armedApp = null
-                acc.openApp(target)
-                onStatus("⚡ $target")
-                return
+                val target = armedApp!!; armedApp = null; acc.openApp(target); onStatus("⚡ $target"); return
             }
         }
 
-        // 4. Brain 2 — Full Multimodal Vision + UI Tree Agent (Gemini Vision Primary + Groq Fallback)
         activeJob?.cancel()
-        activeJob = scope.launch {
-            runVisionAgentLoop(cmd, acc)
-        }
+        activeJob = scope.launch { runVisionAgentLoop(cmd, acc) }
     }
 
     private suspend fun runVisionAgentLoop(goal: String, acc: SkyAccessibilityService) {
@@ -135,31 +108,26 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
         val groqKey = prefs.getString("groq_key", "")?.trim().orEmpty()
 
         if (geminiKey.isEmpty() && groqKey.isEmpty()) {
-            onStatus("⚠️ Add Gemini/Groq Key")
-            return
+            onStatus("⚠️ Add API Key"); return
         }
 
         val history = mutableListOf<String>()
         for (step in 1..8) {
             if (!currentCoroutineContext().isActive) return
-            onStatus("👁️ Looking ($step)...")
+            onStatus("⚡ Step $step...")
 
             val screenMap = acc.captureScreenMap()
             val screenshotB64 = if (geminiKey.isNotEmpty()) acc.captureScreenBase64() else null
 
             val plan = queryVisionBrain(goal, screenMap, screenshotB64, history, geminiKey, groqKey)
             if (plan == null) {
-                onStatus("⚠️ AI Error")
-                return
+                onStatus("⚠️ $lastErr"); return
             }
 
-            // Support BOTH single {"action":...} and fast batched {"actions":[...]}
             val actionList = mutableListOf<JSONObject>()
             val arr = plan.optJSONArray("actions")
             if (arr != null && arr.length() > 0) {
-                for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.let { actionList.add(it) }
-                }
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { actionList.add(it) }
             } else {
                 actionList.add(plan)
             }
@@ -175,15 +143,14 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
                         val target = actObj.optString("target", "")
                         onStatus("⚡ Open $target")
                         acc.openApp(target)
-                        delay(1100)
+                        delay(900)
                     }
                     "tap" -> {
-                        val x = actObj.optInt("x", -1)
-                        val y = actObj.optInt("y", -1)
+                        val x = actObj.optInt("x", -1); val y = actObj.optInt("y", -1)
                         if (x >= 0 && y >= 0) {
                             onStatus("⚡ $reason")
                             acc.tap(x, y, reason)
-                            delay(650)
+                            delay(550)
                         }
                     }
                     "type" -> {
@@ -191,20 +158,18 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
                         val submit = actObj.optBoolean("submit", false)
                         onStatus("⚡ Type: ${text.take(18)}")
                         acc.typeText(text, submit)
-                        delay(450)
+                        delay(350)
                     }
                     "tap_send" -> {
                         onStatus("⚡ Sending...")
                         if (!acc.tapSendButton()) {
-                            val x = actObj.optInt("x", -1)
-                            val y = actObj.optInt("y", -1)
+                            val x = actObj.optInt("x", -1); val y = actObj.optInt("y", -1)
                             if (x >= 0 && y >= 0) acc.tap(x, y, "Send")
                         }
-                        delay(500)
+                        delay(400)
                     }
                     "highlight" -> {
-                        val x = actObj.optInt("x", -1)
-                        val y = actObj.optInt("y", -1)
+                        val x = actObj.optInt("x", -1); val y = actObj.optInt("y", -1)
                         val lbl = actObj.optString("label", "Here")
                         if (x >= 0 && y >= 0) {
                             SkyAccessibilityService.overlay?.showHighlight(x, y, lbl)
@@ -212,13 +177,10 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
                         }
                         return
                     }
-                    "swipe" -> {
-                        acc.swipe(actObj.optString("dir", "up"))
-                        delay(450)
-                    }
-                    "home" -> { acc.pressHome(); delay(450) }
-                    "back" -> { acc.pressBack(); delay(450) }
-                    "wait" -> { delay(actObj.optLong("ms", 650).coerceIn(200, 2000)) }
+                    "swipe" -> { acc.swipe(actObj.optString("dir", "up")); delay(400) }
+                    "home" -> { acc.pressHome(); delay(350) }
+                    "back" -> { acc.pressBack(); delay(350) }
+                    "wait" -> { delay(actObj.optLong("ms", 500).coerceIn(200, 1800)) }
                     "done" -> {
                         onStatus("✓ ${actObj.optString("status", "Done").take(26)}")
                         return
@@ -238,38 +200,35 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
         groqKey: String
     ): JSONObject? {
         val sysPrompt = """
-You are SkyPulse v2 (Android Skydive Agent). You can SEE the live phone screenshot AND read exact UI @(x,y) coordinates.
-You understand casual Hindi, Hinglish, Bhojpuri-mixed Hindi, and English fluently:
-- "u pehla number pe hai na" / "pehla chat kholo" / "1st result" = tap the 1st actual chat/item row visually below top headers/search bar.
-- "isko message bhej ki Hi" / "Hi bhej de" = batch [type "Hi", tap_send, done] if inside a chat! If input box isn't open, tap it first.
+You are SkyPulse v2 (ultra-fast Android Skydive Agent). You SEE the live screen image AND exact UI @(x,y) coordinates.
+Understand casual Hindi, Hinglish, Bhojpuri-Hindi, and English:
+- "u pehla number pe hai na" / "pehla chat kholo" / "1st" = tap 1st actual chat/result row below top search bar.
+- "isko message bhej ki Hi" / "Hi bhej de" = batch [type "Hi", tap_send, done] if inside a chat!
 - "message bhej do" / "bhej de" = tap_send!
 - "sirf search karo X" = type X with submit:true, then done (DO NOT open profile).
-- "X ka profile kholo" = search X, visually check BLUE_TICK / Verified official account, tap it, then done.
-- "dikhao kahan hai" / "show me where" = use highlight action (draws neon circle without clicking).
+- "X ka profile kholo" = search X, check BLUE_TICK / Verified official account, tap it, then done.
+- "dikhao kahan hai" = highlight action (draws circle without clicking).
 
-Return ONLY strict JSON (no markdown):
-Single or batched:
+Return ONLY strict JSON:
 {"actions": [
   {"action":"open_app","target":"instagram|whatsapp|youtube|ytmusic|chrome|google|telegram|maps|settings"},
   {"action":"tap","x":540,"y":420,"reason":"1st chat"},
   {"action":"type","text":"Hi","submit":false},
   {"action":"tap_send"},
-  {"action":"highlight","x":540,"y":420,"label":"Click here"},
+  {"action":"highlight","x":540,"y":420,"label":"Here"},
   {"action":"swipe","dir":"up|down"},
-  {"action":"home"}, {"action":"back"}, {"action":"wait","ms":650},
-  {"action":"done","status":"Short status"}
+  {"action":"home"}, {"action":"back"}, {"action":"wait","ms":500},
+  {"action":"done","status":"Done"}
 ]}
-Only batch actions that work on the CURRENT screen (e.g. type + tap_send + done). After open_app or tapping a new screen, stop the batch so you see the fresh screen next step!
+Only batch actions on the CURRENT screen (e.g. type + tap_send + done). Stop batch after open_app or screen-changing tap.
         """.trimIndent()
 
-        val userPrompt = "USER COMMAND: $goal\nPAST STEPS: ${history.joinToString(" -> ")}\nLIVE UI TREE:\n$screenMap"
+        val userPrompt = "CMD: $goal\nHISTORY: ${history.joinToString("->")}\nUI:\n$screenMap"
 
-        // Primary: Gemini 2.5 Flash WITH Live Screenshot Vision (true Skydive eyes!)
         if (geminiKey.isNotEmpty()) {
             val res = callGeminiVision(geminiKey, "$sysPrompt\n\n$userPrompt", screenshotB64)
             if (res != null) return res
         }
-        // Fallback: Ultra-fast Groq (~0.3s)
         if (groqKey.isNotEmpty()) {
             return callGroq(groqKey, sysPrompt, userPrompt)
         }
@@ -277,46 +236,67 @@ Only batch actions that work on the CURRENT screen (e.g. type + tap_send + done)
     }
 
     private fun callGeminiVision(apiKey: String, prompt: String, b64Jpeg: String?): JSONObject? {
-        return try {
-            val parts = JSONArray().apply {
-                put(JSONObject().put("text", prompt))
-                if (!b64Jpeg.isNullOrEmpty()) {
-                    put(JSONObject().put("inline_data", JSONObject().apply {
-                        put("mime_type", "image/jpeg")
-                        put("data", b64Jpeg)
-                    }))
+        val models = listOf(
+            Pair("gemini-2.5-flash", true),
+            Pair("gemini-2.0-flash", false)
+        )
+        for ((model, disableThinking) in models) {
+            try {
+                val parts = JSONArray().apply {
+                    put(JSONObject().put("text", prompt))
+                    if (!b64Jpeg.isNullOrEmpty()) {
+                        put(JSONObject().put("inline_data", JSONObject().apply {
+                            put("mime_type", "image/jpeg")
+                            put("data", b64Jpeg)
+                        }))
+                    }
                 }
-            }
-            val body = JSONObject().apply {
-                put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-                put("generationConfig", JSONObject().apply {
+                val genCfg = JSONObject().apply {
                     put("temperature", 0.1)
-                    put("maxOutputTokens", 300)
-                })
+                    put("maxOutputTokens", 600)
+                    put("responseMimeType", "application/json")
+                    if (disableThinking) {
+                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    }
+                }
+                val body = JSONObject().apply {
+                    put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                    put("generationConfig", genCfg)
+                }
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    .header("x-goog-api-key", apiKey)
+                    .post(body.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        lastErr = "G:${resp.code}"
+                        continue
+                    }
+                    val txt = JSONObject(resp.body?.string() ?: "")
+                        .getJSONArray("candidates").getJSONObject(0)
+                        .getJSONObject("content").getJSONArray("parts")
+                        .getJSONObject(0).getString("text")
+                    val parsed = parseJsonObj(txt)
+                    if (parsed != null) return parsed
+                    lastErr = "G:JSON"
+                }
+            } catch (e: Exception) {
+                lastErr = "G:NET"
             }
-            val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
-                .post(body.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val txt = JSONObject(resp.body?.string() ?: "")
-                    .getJSONArray("candidates").getJSONObject(0)
-                    .getJSONObject("content").getJSONArray("parts")
-                    .getJSONObject(0).getString("text")
-                parseJsonObj(txt)
-            }
-        } catch (_: Exception) { null }
+        }
+        return null
     }
 
     private fun callGroq(apiKey: String, sys: String, usr: String): JSONObject? {
-        val models = listOf("openai/gpt-oss-120b", "llama-3.3-70b-versatile")
+        val models = listOf("llama-3.3-70b-versatile", "openai/gpt-oss-120b")
         for (model in models) {
             try {
                 val body = JSONObject().apply {
                     put("model", model)
                     put("temperature", 0.1)
-                    put("max_tokens", 250)
+                    put("max_tokens", 350)
+                    put("response_format", JSONObject().put("type", "json_object"))
                     put("messages", JSONArray().apply {
                         put(JSONObject().put("role", "system").put("content", sys))
                         put(JSONObject().put("role", "user").put("content", usr))
@@ -328,14 +308,20 @@ Only batch actions that work on the CURRENT screen (e.g. type + tap_send + done)
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val txt = JSONObject(resp.body?.string() ?: "")
-                            .getJSONArray("choices").getJSONObject(0)
-                            .getJSONObject("message").getString("content")
-                        return parseJsonObj(txt)
+                    if (!resp.isSuccessful) {
+                        lastErr = "Q:${resp.code}"
+                        continue
                     }
+                    val txt = JSONObject(resp.body?.string() ?: "")
+                        .getJSONArray("choices").getJSONObject(0)
+                        .getJSONObject("message").getString("content")
+                    val parsed = parseJsonObj(txt)
+                    if (parsed != null) return parsed
+                    lastErr = "Q:JSON"
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                lastErr = "Q:NET"
+            }
         }
         return null
     }
