@@ -22,36 +22,36 @@ class MainActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences("skypulse_prefs", Context.MODE_PRIVATE)
 
-        val root = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0F19"))
-        }
+        val root = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0B0F19")) }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(56, 96, 56, 72)
+            setPadding(52, 84, 52, 64)
         }
 
         val title = TextView(this).apply {
-            text = "⚡ SkyPulse"
-            textSize = 28f
+            text = "⚡ SkyPulse v2"
+            textSize = 27f
             setTextColor(Color.parseColor("#00E5FF"))
-            setPadding(0, 0, 0, 8)
+            setPadding(0, 0, 0, 6)
         }
         val sub = TextView(this).apply {
-            text = "Skydive-Style Instant Screen Control (Hybrid Groq + Gemini)"
+            text = "Triple-Engine Skydive (Gemini Vision + Groq + APInex)"
             textSize = 13f
             setTextColor(Color.parseColor("#9AA4B2"))
-            setPadding(0, 0, 0, 44)
+            setPadding(0, 0, 0, 36)
         }
 
-        val groqInput = makeInput("Groq API Key (gsk_...)", prefs.getString("groq_key", "") ?: "")
-        val geminiInput = makeInput("Gemini API Key (optional, AIza...)", prefs.getString("gemini_key", "") ?: "")
+        val geminiInput = makeInput("Gemini API Key (AIza... — Live Vision)", prefs.getString("gemini_key", "") ?: "")
+        val groqInput = makeInput("Groq API Key (gsk_... — Fast Backup)", prefs.getString("groq_key", "") ?: "")
+        val apinexInput = makeInput("APInex API Key (sk-apx... — Free Backup)", prefs.getString("apinex_key", "") ?: "")
 
         val saveBtn = makeBtn("💾 Save API Keys", "#1E293B", "#FFFFFF") {
             prefs.edit()
-                .putString("groq_key", groqInput.text.toString().trim())
                 .putString("gemini_key", geminiInput.text.toString().trim())
+                .putString("groq_key", groqInput.text.toString().trim())
+                .putString("apinex_key", apinexInput.text.toString().trim())
                 .apply()
-            Toast.makeText(this, "Keys Saved!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "All Keys Saved!", Toast.LENGTH_SHORT).show()
         }
 
         val micPermBtn = makeBtn("1. Allow Microphone", "#1E293B", "#00FF9D") {
@@ -83,7 +83,7 @@ class MainActivity : AppCompatActivity() {
             moveTaskToBack(true)
         }
 
-        listOf(title, sub, groqInput, geminiInput, saveBtn, micPermBtn, overlayPermBtn, accPermBtn, launchBtn)
+        listOf(title, sub, geminiInput, groqInput, apinexInput, saveBtn, micPermBtn, overlayPermBtn, accPermBtn, launchBtn)
             .forEach { box.addView(it) }
 
         root.addView(box)
@@ -96,16 +96,16 @@ class MainActivity : AppCompatActivity() {
             setText(initial)
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#64748B"))
-            setPadding(34, 28, 34, 28)
+            setPadding(30, 24, 30, 24)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#131B2E"))
-                cornerRadius = 24f
+                cornerRadius = 22f
                 setStroke(2, Color.parseColor("#24324E"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 24) }
+            ).apply { setMargins(0, 0, 0, 18) }
         }
     }
 
@@ -116,15 +116,15 @@ class MainActivity : AppCompatActivity() {
             textSize = 15f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor(txtHex))
-            setPadding(24, 28, 24, 28)
+            setPadding(24, 24, 24, 24)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(bgHex))
-                cornerRadius = 28f
+                cornerRadius = 26f
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 22) }
+            ).apply { setMargins(0, 0, 0, 18) }
             setOnClickListener { onClick() }
         }
     }

@@ -14,7 +14,7 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
         .build()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -51,10 +51,7 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
     fun onPartialSpeech(partial: String) {
         val t = partial.lowercase().trim()
         if (t.isEmpty()) return
-        if (cancelWords.any { t == it || t.startsWith("$it ") }) {
-            cancelAll()
-            return
-        }
+        if (cancelWords.any { t == it || t.startsWith("$it ") }) { cancelAll(); return }
         val detected = detectApp(t)
         if (detected != null && openWords.none { t.contains(it) } && t.split(" ").size <= 3) {
             armedApp = detected
@@ -67,19 +64,12 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
         if (cmd.isEmpty()) return
         val t = cmd.lowercase()
         val acc = SkyAccessibilityService.instance
-        if (acc == null) {
-            onStatus("⚠️ Enable Accessibility")
-            return
-        }
+        if (acc == null) { onStatus("⚠️ Enable Accessibility"); return }
 
-        if (cancelWords.any { t == it || t.startsWith("$it ") }) {
-            cancelAll(); return
-        }
+        if (cancelWords.any { t == it || t.startsWith("$it ") }) { cancelAll(); return }
 
         if (sendOnlyWords.any { t == it || t.endsWith(it) } && t.split(" ").size <= 4) {
-            if (acc.tapSendButton()) {
-                onStatus("✓ Sent!"); return
-            }
+            if (acc.tapSendButton()) { onStatus("✓ Sent!"); return }
         }
 
         val wordCount = t.split(Regex("\\s+")).size
@@ -106,8 +96,9 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
         val prefs = context.getSharedPreferences("skypulse_prefs", Context.MODE_PRIVATE)
         val geminiKey = prefs.getString("gemini_key", "")?.trim().orEmpty()
         val groqKey = prefs.getString("groq_key", "")?.trim().orEmpty()
+        val apinexKey = prefs.getString("apinex_key", "")?.trim().orEmpty()
 
-        if (geminiKey.isEmpty() && groqKey.isEmpty()) {
+        if (geminiKey.isEmpty() && groqKey.isEmpty() && apinexKey.isEmpty()) {
             onStatus("⚠️ Add API Key"); return
         }
 
@@ -117,12 +108,10 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
             onStatus("⚡ Step $step...")
 
             val screenMap = acc.captureScreenMap()
-            val screenshotB64 = if (geminiKey.isNotEmpty()) acc.captureScreenBase64() else null
+            val screenshotB64 = if (geminiKey.isNotEmpty() || apinexKey.isNotEmpty()) acc.captureScreenBase64() else null
 
-            val plan = queryVisionBrain(goal, screenMap, screenshotB64, history, geminiKey, groqKey)
-            if (plan == null) {
-                onStatus("⚠️ $lastErr"); return
-            }
+            val plan = queryTripleBrain(goal, screenMap, screenshotB64, history, geminiKey, groqKey, apinexKey)
+            if (plan == null) { onStatus("⚠️ $lastErr"); return }
 
             val actionList = mutableListOf<JSONObject>()
             val arr = plan.optJSONArray("actions")
@@ -191,16 +180,17 @@ class SkyBrain(private val context: Context, private val onStatus: (String) -> U
         onStatus("● Ready")
     }
 
-    private fun queryVisionBrain(
+    private fun queryTripleBrain(
         goal: String,
         screenMap: String,
         screenshotB64: String?,
         history: List<String>,
         geminiKey: String,
-        groqKey: String
+        groqKey: String,
+        apinexKey: String
     ): JSONObject? {
         val sysPrompt = """
-You are SkyPulse v2 (ultra-fast Android Skydive Agent). You SEE the live screen image AND exact UI @(x,y) coordinates.
+You are SkyPulse v2 (ultra-fast Android Skydive Agent). You SEE the live screen AND exact UI @(x,y) coordinates.
 Understand casual Hindi, Hinglish, Bhojpuri-Hindi, and English:
 - "u pehla number pe hai na" / "pehla chat kholo" / "1st" = tap 1st actual chat/result row below top search bar.
 - "isko message bhej ki Hi" / "Hi bhej de" = batch [type "Hi", tap_send, done] if inside a chat!
@@ -220,26 +210,25 @@ Return ONLY strict JSON:
   {"action":"home"}, {"action":"back"}, {"action":"wait","ms":500},
   {"action":"done","status":"Done"}
 ]}
-Only batch actions on the CURRENT screen (e.g. type + tap_send + done). Stop batch after open_app or screen-changing tap.
+Only batch actions on the CURRENT screen. Stop batch after open_app or screen-changing tap.
         """.trimIndent()
 
         val userPrompt = "CMD: $goal\nHISTORY: ${history.joinToString("->")}\nUI:\n$screenMap"
 
         if (geminiKey.isNotEmpty()) {
-            val res = callGeminiVision(geminiKey, "$sysPrompt\n\n$userPrompt", screenshotB64)
-            if (res != null) return res
+            callGeminiVision(geminiKey, "$sysPrompt\n\n$userPrompt", screenshotB64)?.let { return it }
         }
         if (groqKey.isNotEmpty()) {
-            return callGroq(groqKey, sysPrompt, userPrompt)
+            callOpenAICompat("https://api.groq.com/openai/v1/chat/completions", groqKey, listOf("llama-3.3-70b-versatile", "openai/gpt-oss-120b"), sysPrompt, userPrompt, null, "Q")?.let { return it }
+        }
+        if (apinexKey.isNotEmpty()) {
+            callOpenAICompat("https://api.apinex.bond/v1/chat/completions", apinexKey, listOf("free/kimi-k3", "free/drex-v2.0"), sysPrompt, userPrompt, screenshotB64, "A")?.let { return it }
         }
         return null
     }
 
     private fun callGeminiVision(apiKey: String, prompt: String, b64Jpeg: String?): JSONObject? {
-        val models = listOf(
-            Pair("gemini-2.5-flash", true),
-            Pair("gemini-2.0-flash", false)
-        )
+        val models = listOf(Pair("gemini-2.5-flash", true), Pair("gemini-2.0-flash", false))
         for ((model, disableThinking) in models) {
             try {
                 val parts = JSONArray().apply {
@@ -255,9 +244,7 @@ Only batch actions on the CURRENT screen (e.g. type + tap_send + done). Stop bat
                     put("temperature", 0.1)
                     put("maxOutputTokens", 600)
                     put("responseMimeType", "application/json")
-                    if (disableThinking) {
-                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-                    }
+                    if (disableThinking) put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                 }
                 val body = JSONObject().apply {
                     put("contents", JSONArray().put(JSONObject().put("parts", parts)))
@@ -269,59 +256,62 @@ Only batch actions on the CURRENT screen (e.g. type + tap_send + done). Stop bat
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        lastErr = "G:${resp.code}"
-                        continue
-                    }
+                    if (!resp.isSuccessful) { lastErr = "G:${resp.code}"; continue }
                     val txt = JSONObject(resp.body?.string() ?: "")
                         .getJSONArray("candidates").getJSONObject(0)
                         .getJSONObject("content").getJSONArray("parts")
                         .getJSONObject(0).getString("text")
-                    val parsed = parseJsonObj(txt)
-                    if (parsed != null) return parsed
+                    parseJsonObj(txt)?.let { return it }
                     lastErr = "G:JSON"
                 }
-            } catch (e: Exception) {
-                lastErr = "G:NET"
-            }
+            } catch (_: Exception) { lastErr = "G:NET" }
         }
         return null
     }
 
-    private fun callGroq(apiKey: String, sys: String, usr: String): JSONObject? {
-        val models = listOf("llama-3.3-70b-versatile", "openai/gpt-oss-120b")
+    private fun callOpenAICompat(
+        url: String,
+        apiKey: String,
+        models: List<String>,
+        sys: String,
+        usr: String,
+        b64Jpeg: String?,
+        tag: String
+    ): JSONObject? {
         for (model in models) {
             try {
+                val userMsg = JSONObject().put("role", "user")
+                if (!b64Jpeg.isNullOrEmpty() && model.contains("kimi")) {
+                    userMsg.put("content", JSONArray().apply {
+                        put(JSONObject().put("type", "text").put("text", usr))
+                        put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64Jpeg")))
+                    })
+                } else {
+                    userMsg.put("content", usr)
+                }
                 val body = JSONObject().apply {
                     put("model", model)
                     put("temperature", 0.1)
                     put("max_tokens", 350)
-                    put("response_format", JSONObject().put("type", "json_object"))
                     put("messages", JSONArray().apply {
                         put(JSONObject().put("role", "system").put("content", sys))
-                        put(JSONObject().put("role", "user").put("content", usr))
+                        put(userMsg)
                     })
                 }
                 val req = Request.Builder()
-                    .url("https://api.groq.com/openai/v1/chat/completions")
+                    .url(url)
                     .header("Authorization", "Bearer $apiKey")
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        lastErr = "Q:${resp.code}"
-                        continue
-                    }
+                    if (!resp.isSuccessful) { lastErr = "$tag:${resp.code}"; continue }
                     val txt = JSONObject(resp.body?.string() ?: "")
                         .getJSONArray("choices").getJSONObject(0)
                         .getJSONObject("message").getString("content")
-                    val parsed = parseJsonObj(txt)
-                    if (parsed != null) return parsed
-                    lastErr = "Q:JSON"
+                    parseJsonObj(txt)?.let { return it }
+                    lastErr = "$tag:JSON"
                 }
-            } catch (_: Exception) {
-                lastErr = "Q:NET"
-            }
+            } catch (_: Exception) { lastErr = "$tag:NET" }
         }
         return null
     }
